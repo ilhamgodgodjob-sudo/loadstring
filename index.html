@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://api.github.com">
+<title>Loadstring Maker</title>
+<style>
+:root{color-scheme:light;--bg:#eef1f6;--card:#fff;--ink:#17203a;--dim:#56607a;--line:#c6cede;--go:#3346d3;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#111729;--card:#1a2238;--ink:#e8ecf8;--dim:#a3adc8;--line:#343f5e;--go:#6d7cff;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;padding:16px}
+main{max-width:640px;margin:auto}
+h1{font-size:24px;margin:4px 0 12px}
+label{display:block;margin:12px 0 4px;font-weight:600}
+input,textarea,select,button{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px}
+textarea{font:13px/1.45 ui-monospace,Consolas,monospace;resize:vertical}
+input[type=checkbox]{width:auto;margin-right:6px}
+button{margin-top:8px;cursor:pointer;font-weight:600}
+button.go{background:var(--go);border-color:var(--go);color:#fff;margin-top:16px}
+button:disabled{opacity:.5}
+:focus-visible{outline:2px solid var(--go);outline-offset:2px}
+small,.check{color:var(--dim);font-weight:400}
+#msg{min-height:1.5em;overflow-wrap:anywhere}
+#msg.bad{color:var(--bad)}
+</style>
+</head>
+<body>
+<main>
+<h1>Loadstring Maker</h1>
+
+<label for="token">Token GitHub (izin gist)</label>
+<input id="token" type="password" autocomplete="off" spellcheck="false">
+<label class="check"><input id="remember" type="checkbox">Ingat token di browser ini</label>
+
+<label for="target">Simpan sebagai</label>
+<select id="target"><option value="">Script baru</option></select>
+<button id="refresh" type="button">Muat script lama (100 gist terbaru)</button>
+
+<label for="name">Nama file</label>
+<input id="name" placeholder="script.lua" spellcheck="false">
+
+<label for="code">Isi script</label>
+<textarea id="code" rows="12" spellcheck="false" autocapitalize="off"></textarea>
+
+<button id="save" class="go" type="button">Buat loadstring</button>
+<p id="msg" role="status"></p>
+
+<label for="out">Loadstring</label>
+<textarea id="out" rows="4" readonly></textarea>
+<button id="copy" type="button">Salin loadstring</button>
+<p><small>Gist dibuat "secret": tidak muncul di pencarian, tetapi siapa pun yang punya link bisa membaca script-nya.</small></p>
+</main>
+
+<script>
+const API = 'https://api.github.com';
+const KEY = 'lsm_token';
+const $ = id => document.getElementById(id);
+let saved = [];
+
+function cleanName(s) {
+  let n = s.trim().replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '') || 'script';
+  if (!/\.(lua|luau|txt)$/i.test(n)) n += '.lua';
+  if (/^gistfile/i.test(n)) n = 's_' + n;
+  return n;
+}
+// Tanpa SHA revisi di URL, link selalu mengarah ke versi terbaru.
+function loadstringFor(owner, id, name) {
+  const url = `https://gist.githubusercontent.com/${owner}/${id}/raw/${encodeURIComponent(name)}`;
+  return `loadstring(game:HttpGet("${url}"))()`;
+}
+
+function say(text, bad) {
+  $('msg').textContent = text;
+  $('msg').className = bad ? 'bad' : '';
+}
+function storeToken() {
+  try {
+    if ($('remember').checked) localStorage.setItem(KEY, $('token').value.trim());
+    else localStorage.removeItem(KEY);
+  } catch { /* penyimpanan diblokir: token tetap hanya di memori */ }
+}
+
+async function gh(path, method = 'GET', body) {
+  const token = $('token').value.trim();
+  if (!token) throw new Error('Isi token GitHub dulu.');
+  const headers = { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token };
+  if (body) headers['Content-Type'] = 'application/json';
+  const res = await fetch(API + path, { method, headers, cache: 'no-store', body: body && JSON.stringify(body) });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(`GitHub ${res.status}: ${data?.message || res.statusText}`);
+  if (!data) throw new Error('Balasan GitHub tidak terbaca.');
+  return data;
+}
+
+function renderList() {
+  const sel = $('target');
+  sel.length = 1;
+  saved.forEach((s, i) => sel.add(new Option(`${s.name} (${s.id.slice(0, 7)})`, i)));
+}
+function syncTarget() {
+  const old = saved[$('target').value];
+  $('name').disabled = !!old;
+  if (old) $('name').value = old.name;
+  $('save').textContent = old ? 'Timpa dan perbarui' : 'Buat loadstring';
+  $('out').value = old ? loadstringFor(old.owner, old.id, old.name) : '';
+}
+
+async function refresh() {
+  const list = await gh('/gists?per_page=100');
+  saved = [];
+  for (const g of list)
+    for (const name of Object.keys(g.files))
+      if (g.owner && /\.(lua|luau|txt)$/i.test(name)) saved.push({ id: g.id, owner: g.owner.login, name });
+  renderList();
+  syncTarget();
+  storeToken();
+  say(`${saved.length} script ditemukan.`);
+}
+
+async function save() {
+  const content = $('code').value;
+  if (!content.trim()) throw new Error('Tempel isi script dulu.');
+  const old = saved[$('target').value];
+  const name = old ? old.name : cleanName($('name').value);
+  const body = { files: { [name]: { content } } };
+  if (!old) body.public = false;
+  $('out').value = '';
+  say('Mengunggah...');
+  const g = await gh(old ? '/gists/' + old.id : '/gists', old ? 'PATCH' : 'POST', body);
+  if (!g.id || !g.owner?.login || !g.files?.[name]) throw new Error('Balasan GitHub tidak sesuai. Cek gist kamu.');
+  $('out').value = loadstringFor(g.owner.login, g.id, name);
+  if (!old) { saved.unshift({ id: g.id, owner: g.owner.login, name }); renderList(); }
+  storeToken();
+  say(old ? 'Diperbarui. Link raw bisa tertunda beberapa menit karena cache.' : 'Berhasil diunggah.');
+}
+
+async function run(task) {
+  const controls = [$('save'), $('refresh'), $('target')];
+  controls.forEach(c => c.disabled = true);
+  try { await task(); }
+  catch (e) { say(e.message, true); }
+  finally { controls.forEach(c => c.disabled = false); }
+}
+
+$('save').onclick = () => run(save);
+$('refresh').onclick = () => run(refresh);
+$('target').onchange = syncTarget;
+$('remember').onchange = storeToken;
+$('copy').onclick = async () => {
+  if (!$('out').value) return say('Belum ada loadstring.', true);
+  try { await navigator.clipboard.writeText($('out').value); say('Disalin.'); }
+  catch { $('out').select(); say(document.execCommand('copy') ? 'Disalin.' : 'Salin manual dari kotak di atas.'); }
+};
+try {
+  const t = localStorage.getItem(KEY);
+  if (t) { $('token').value = t; $('remember').checked = true; }
+} catch { /* penyimpanan diblokir */ }
+</script>
+</body>
+</html>
